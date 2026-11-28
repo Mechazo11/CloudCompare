@@ -135,6 +135,13 @@ class ccPointPairRegistrationDlg : public ccOverlayDialog
 	//! Resets the displayed title (3D view)
 	void resetTitle();
 
+	//! Saves a 4x4 transformation matrix to a YAML file (rows as flow sequences)
+	/** \param mat matrix to save
+	    \param filename output file
+	    \return success
+	**/
+	static bool SaveMatrixToYAML(const ccGLMatrixd& mat, const QString& filename);
+
 	//! Entity original context
 	struct EntityContext
 	{

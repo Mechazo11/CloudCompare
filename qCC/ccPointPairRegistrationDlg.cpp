@@ -29,10 +29,12 @@
 #include <ccGlFilter.h>
 
 // CCPluginAPI
+#include <ccPersistentSettings.h>
 #include <ccPickingHub.h>
 
 // qCC_db
 #include <cc2DLabel.h>
+#include <ccFileUtils.h>
 #include <ccGenericPointCloud.h>
 #include <ccPointCloud.h>
 #include <ccProgressDialog.h>
@@ -45,9 +47,14 @@
 #include <ccGlobalShiftManager.h>
 
 // Qt
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QMdiSubWindow>
 #include <QMessageBox>
+#include <QPushButton>
 #include <QSettings>
+#include <QTextStream>
 #include <QToolButton>
 
 #ifdef CC_USES_EIGEN
@@ -1687,6 +1694,37 @@ void ccPointPairRegistrationDlg::reset()
 	updateAlignInfo();
 }
 
+// YAML key under which the point-pair alignment matrix is saved
+static const char s_yamlMatrixKey[] = "initial_matrix";
+
+bool ccPointPairRegistrationDlg::SaveMatrixToYAML(const ccGLMatrixd& mat, const QString& filename)
+{
+	QFile fp(filename);
+	if (!fp.open(QFile::WriteOnly | QFile::Text))
+		return false;
+
+	QTextStream stream(&fp);
+	stream << s_yamlMatrixKey << ":\n";
+
+	// ccGLMatrix is column-major: element (row, col) = data()[col * 4 + row]
+	const double* m = mat.data();
+	for (unsigned r = 0; r < 4; ++r)
+	{
+		stream << "  - [";
+		for (unsigned c = 0; c < 4; ++c)
+		{
+			// fixed notation, no locale (YAML-safe)
+			stream << QString::number(m[c * 4 + r], 'f', 12);
+			if (c != 3)
+				stream << ", ";
+		}
+		stream << "]\n";
+	}
+	stream.flush();
+
+	return (fp.error() == QFile::NoError);
+}
+
 void ccPointPairRegistrationDlg::apply()
 {
 	CCCoreLib::PointProjectionTools::Transformation trans;
@@ -1718,7 +1756,8 @@ void ccPointPairRegistrationDlg::apply()
 		{
 			trans.R.scale(trans.s);
 		}
-		ccGLMatrix transMat = FromCCLibMatrix<double, float>(trans.R, trans.T);
+		ccGLMatrix  transMat  = FromCCLibMatrix<double, float>(trans.R, trans.T);
+		ccGLMatrixd exportMat = FromCCLibMatrix<double, double>(trans.R, trans.T); // full precision (for YAML export, local coordinates)
 		//...for real this time!
 		assert(!m_alignedEntities.empty());
 		// we temporarily detach entity, as it may undergo
@@ -1755,7 +1794,34 @@ void ccPointPairRegistrationDlg::apply()
 
 		// pop-up summary
 		summary << "Refer to Console (F8) for more details";
-		QMessageBox::information(this, "Align info", summary.join("\n"));
+		QMessageBox  infoBox(QMessageBox::Information, "Align info", summary.join("\n"), QMessageBox::Ok, this);
+		QPushButton* saveYAMLButton = infoBox.addButton(tr("Save matrix as YAML..."), QMessageBox::ActionRole);
+		infoBox.exec();
+
+		// note: the 'global coordinates' matrix (see below) is not exported
+		if (infoBox.clickedButton() == saveYAMLButton)
+		{
+			// persistent settings
+			QSettings settings;
+			settings.beginGroup(ccPS::SaveFile());
+			QString currentPath = settings.value(ccPS::CurrentPath(), ccFileUtils::defaultDocPath()).toString();
+
+			QString filename = QFileDialog::getSaveFileName(this,
+			                                                tr("Save alignment matrix"),
+			                                                currentPath + "/alignment_matrix.yaml",
+			                                                tr("YAML files (*.yaml *.yml)"));
+			if (!filename.isEmpty())
+			{
+				// save last saving location
+				settings.setValue(ccPS::CurrentPath(), QFileInfo(filename).absolutePath());
+
+				if (SaveMatrixToYAML(exportMat, filename))
+					ccLog::Print(tr("[PointPairRegistration] Transformation matrix saved to '%1'").arg(filename));
+				else
+					ccLog::Error(tr("[PointPairRegistration] Failed to save transformation matrix to '%1'").arg(filename));
+			}
+			settings.endGroup();
+		}
 
 		// don't forget global shift:
 		// reference shift takes precedence on the aligned entities'
